@@ -87,6 +87,7 @@ reset_seq = [0, 0.0]   # streaming reset in progress: [step 1-3 (0 = none), time
 TX_LEVEL = [0, 0, 0]   # this transmission's TX audio: [peak after --tx-gain, clipped samples, samples]
 start_ts = [time.time()]  # driver start, the watchdog waits a few seconds after startup
 RUN_GEN = [0]      # incremented on every run()/reconnect; threads from an older run exit
+tx_may_be_keyed = [False]  # conservative latch: set before writing TX0, clear only after sending RX
 tx_broken = [False]  # set when the trx answers E; during TX (left audio mode): stop sending TX audio
 reply_cache = {}  # last trx reply per CAT command (b'IF' -> b'IF...;'), answers hamlib polls during TX
 rx_seen_ts = [0.0]  # last time RX audio stream data arrived from the trx (it sends none while transmitting)
@@ -323,6 +324,7 @@ def start_tx(ser, pastream, why):
             # E; and can stay keyed (seen 2026-11-08 after a settings reset). Don't key it at all.
             print(f"{datetime.datetime.utcnow()} WARNING: not keying the (tr)uSDX: it is not streaming audio (TX refused, {why})")
             return
+    tx_may_be_keyed[0] = True  # a partial write or failed flush can still key the physical radio
     ser.write(b"TX0;")   # only TX0 takes TX audio over the CAT stream (plain TX; makes the trx flood "E;")
     ser.flush()
     # give the trx a moment to switch to TX, then announce the audio stream with "US" (per the (tr)uSDX
@@ -350,7 +352,8 @@ def stop_tx(ser, pastream, why):
     """Un-key. Measured on firmware 2.00x: stop the TX audio, 200 ms quiet, ;RX;, 100 ms, ;UA2;
     -> back in RX with streaming in ~0.1-0.3 s every time. Sending ;RX; right behind the audio stream
     was often ignored and left the trx stuck in TX. Shared by CAT, RTS/DTR and VOX PTT."""
-    was_tx = status[0]
+    was_tx = status[0] or tx_may_be_keyed[0]
+    tx_may_be_keyed[0] = True  # even an explicit RX may be trying to recover an unexpectedly keyed radio
     status[0] = False                    # no more TX audio from the loop
     ser.flush()                          # wait until queued TX audio has left the port
     unkey_ts[0] = time.time()            # drop stray ?;/E; and answer polls from cache meanwhile
@@ -360,6 +363,7 @@ def stop_tx(ser, pastream, why):
     if was_tx and not net: time.sleep(0.2)
     ser.write(b";RX;")
     ser.flush()
+    tx_may_be_keyed[0] = False  # command sent, not proof of RF state; existing RX watchdog still applies
     if not net: time.sleep(0.1)
     ser.write(b";" + ua_cmd())           # trx drops RX streaming after TX: re-enable it
     ser.flush()
@@ -371,6 +375,29 @@ def stop_tx(ser, pastream, why):
     if pastream:
         pastream.stop_stream()
         pastream.start_stream()
+
+def emergency_unkey(ser):
+    """Best-effort RX on teardown, including failed TX startup or failed normal unkey."""
+    if not (status[0] or tx_may_be_keyed[0]):
+        return True
+    status[0] = False
+    tx_may_be_keyed[0] = True
+    try:
+        # Preserve upstream's quiet interval before RX; network bridge handles timing locally.
+        if not config['serial_url']:
+            time.sleep(0.2)
+        if ser is None:
+            raise RuntimeError("radio serial port unavailable")
+        ser.write(b";RX;")
+        ser.flush()
+    except Exception as exc:
+        print(f"WARNING: emergency RX failed ({exc}); radio may still be transmitting. "
+              "Check the radio and switch it off if necessary.", file=sys.stderr, flush=True)
+        return False
+    tx_may_be_keyed[0] = False
+    print("Driver stopping while radio may be transmitting: sent RX; (RF state not verified)")
+    return True
+
 
 def handle_vox(samples8, ser, pastream=None):
     if (128 - min(samples8)) == 64 and (max(samples8) - 127) == 64: # if does contain very loud signal
@@ -665,7 +692,7 @@ def run():
     log(f"run #{RUN_GEN[0]+1}: driver threads alive before start: {sorted(t.name for t in threading.enumerate() if t.name != 'MainThread')}")
     RUN_GEN[0] += 1             # threads of a previous run (before a reconnect) stop when they see this change
     buf.clear()                 # no stale RX audio from before the reconnect
-    in_stream = out_stream = pa = None
+    in_stream = out_stream = pa = ser = ser2 = None
     try:
         status[0] = False
         status[1] = False
@@ -796,6 +823,8 @@ def run():
         #ser.dtr = True
         #ser.rts = False
         time.sleep(3) # wait for device to start after opening serial port
+        if tx_may_be_keyed[0] and not emergency_unkey(ser):
+            raise RuntimeError("Cannot recover possible TX state on reconnect")
         ser.write(b";MD2;UA2;" if not config['unmute'] else b";MD2;UA1;") # enable audio streaming, mute trusdx
         #status[1] = True
 
@@ -816,15 +845,7 @@ def run():
     except KeyboardInterrupt:
         print("Stopping")
         status[2] = False
-    try:    # safety: never leave the trx keyed when the driver stops or restarts
-        if status[0]:
-            status[0] = False
-            time.sleep(0.2)
-            ser.write(b";RX;")
-            ser.flush()
-            print("Driver stopping while transmitting: sent RX; to un-key the (tr)uSDX")
-    except Exception:
-        pass
+    emergency_unkey(ser)  # also covers failures before status[0] was set
 
     try:
         # clean-up
@@ -832,10 +853,15 @@ def run():
         time.sleep(1)   
         if platform != "win32" and not config['cat_tcp'] > 0:  # Linux/macOS pty pair (none in TCP mode)
            pass   # the CAT port pair stays open for the next run (see PTY)
-        ser2.close()
-        ser.close()
     except Exception as e:
         log(e)
+    # A failure to close the CAT port must not prevent closing the physical radio.
+    for port in (ser2, ser):
+        try:
+            if port is not None:
+                port.close()
+        except Exception as e:
+            log(e)
     # fix: close this run's audio streams (they were left open, so after a reconnect old and new streams
     # both fed BlackHole)
     RUN_GEN[0] += 1   # make sure every thread of this run stops before the next run starts

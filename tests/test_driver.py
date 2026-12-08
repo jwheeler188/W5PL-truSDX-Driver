@@ -228,6 +228,69 @@ class UnkeyTiming(unittest.TestCase):
         radio.close()
 
 
+class TransmitFailureSafety(unittest.TestCase):
+    """Faults that can leave the hardware keyed while software believes it is in RX."""
+    def setUp(self):
+        self.m = load_driver()
+        self.radio = FakeRadio(streaming=True)
+        self.addCleanup(self.radio.close)
+        self.m.rx_seen_ts[0] = time.time()
+
+    def test_failure_after_tx0_still_attempts_emergency_rx(self):
+        original = self.radio.write
+        def fail_us(data):
+            if data == b"US":
+                raise OSError("simulated write failure")
+            return original(data)
+        self.radio.write = fail_us
+        with self.assertRaises(OSError):
+            self.m.start_tx(self.radio, None, "test")
+        self.assertTrue(self.radio.tx)
+        self.assertFalse(self.m.status[0])
+        self.assertTrue(self.m.tx_may_be_keyed[0])
+        self.assertTrue(self.m.emergency_unkey(self.radio))
+        self.assertFalse(self.radio.tx)
+        self.assertFalse(self.m.tx_may_be_keyed[0])
+
+    def test_failed_normal_rx_is_retried_on_teardown(self):
+        self.m.start_tx(self.radio, None, "test")
+        original = self.radio.write
+        def fail_rx(data):
+            if data == b";RX;":
+                raise OSError("simulated write failure")
+            return original(data)
+        self.radio.write = fail_rx
+        with self.assertRaises(OSError):
+            self.m.stop_tx(self.radio, None, "test")
+        self.assertFalse(self.m.status[0])
+        self.assertTrue(self.m.tx_may_be_keyed[0])
+        self.radio.write = original
+        self.assertTrue(self.m.emergency_unkey(self.radio))
+        self.assertFalse(self.radio.tx)
+
+    def test_failed_emergency_rx_keeps_latch_and_warns(self):
+        import contextlib, io
+        self.m.start_tx(self.radio, None, "test")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertFalse(self.m.emergency_unkey(None))
+        self.assertIn("may still be transmitting", err.getvalue())
+        self.assertTrue(self.m.tx_may_be_keyed[0])
+        self.assertTrue(self.m.emergency_unkey(self.radio))
+        self.assertFalse(self.radio.tx)
+
+    def test_idle_cleanup_does_not_send_rx(self):
+        self.assertTrue(self.m.emergency_unkey(self.radio))
+        self.assertNotIn(b";RX;", self.radio.written())
+
+    def test_normal_rx_clears_latch(self):
+        self.m.start_tx(self.radio, None, "test")
+        self.assertTrue(self.m.tx_may_be_keyed[0])
+        self.m.stop_tx(self.radio, None, "test")
+        self.assertFalse(self.m.tx_may_be_keyed[0])
+        self.assertFalse(self.radio.tx)
+
+
 class StreamingRecovery(unittest.TestCase):
     def key_and_unkey(self, st, seconds=0.5):
         st.cat.send(b"TX0;")
