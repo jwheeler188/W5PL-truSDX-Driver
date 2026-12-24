@@ -91,6 +91,9 @@ tx_broken = [False]  # set when the trx answers E; during TX (left audio mode): 
 reply_cache = {}  # last trx reply per CAT command (b'IF' -> b'IF...;'), answers hamlib polls during TX
 rx_seen_ts = [0.0]  # last time RX audio stream data arrived from the trx (it sends none while transmitting)
 status = [False, False, True, False, False]	# tx_state, cat_streaming_state, running, cat_active, keyed_by_rts_dtr
+RADIO = [None]     # the open port to the trx, for quit_driver()
+QUITTING = [False] # quit_driver() has started
+QUIT_CB = [None]   # Windows console handler (must not be garbage collected)
 RAWLOG = [None, 0]  # debug: --rawlog FILE (or TRUSDX_RAWLOG=FILE) records raw trx reads
 
 def log(msg):
@@ -371,6 +374,54 @@ def stop_tx(ser, pastream, why):
     if pastream:
         pastream.stop_stream()
         pastream.start_stream()
+
+def release_radio(ser):
+    """Leave the trx in RX with CAT streaming off (UA0). Per DL2MAN's CAT docs UA2 keeps the audio stream on and the
+    speaker muted until UA0; the driver used to exit without it. Ends the driver threads of this run first, so an
+    un-key in progress is finished and nothing re-enables streaming afterwards."""
+    status[2] = False; RUN_GEN[0] += 1
+    for t in threading.enumerate():
+        if t.name.startswith("tx-") and t is not threading.current_thread(): t.join(1.5)
+    was_tx = status[0]
+    status[0] = False
+    if was_tx: time.sleep(0.2)          # same un-key timing as stop_tx
+    ser.write(b";RX;")                  # always: harmless in RX, and never leave the trx keyed
+    ser.flush()
+    time.sleep(0.1)
+    ser.write(b";UA0;")
+    ser.flush()
+    time.sleep(0.05)                    # let the USB-serial chip send its last bytes before the port closes
+    if was_tx: print("Driver stopping while transmitting: sent RX; to un-key the (tr)uSDX")
+
+def quit_driver(why):
+    """The driver is being closed (window closed, kill): release the trx, then exit. Runs in a signal handler
+    (macOS/Linux) or a console handler thread (Windows). Exits after 1.8 s at the latest, whatever the port does."""
+    if QUITTING[0]: return
+    QUITTING[0] = True
+    guard = threading.Timer(1.8, os._exit, (0,)); guard.daemon = True; guard.start()
+    try:
+        if RADIO[0]: release_radio(RADIO[0])
+        print(f"Driver stopped ({why})", flush=True)   # fails if the window is already gone
+    except Exception: pass
+    os._exit(0)
+
+def install_quit_handlers():
+    import signal
+    if platform == "win32":
+        # closing the console window, logging off or shutting down; Windows allows about 5 s. Ctrl+C stays Python's.
+        try:
+            import ctypes
+            def on_console(event):
+                if event not in (2, 5, 6): return False   # CTRL_CLOSE, CTRL_LOGOFF, CTRL_SHUTDOWN
+                quit_driver("window closed"); return True
+            QUIT_CB[0] = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)(on_console)   # keep a reference
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(QUIT_CB[0], True)
+        except Exception as e: log(e)
+        return
+    for name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name)
+        if signal.getsignal(sig) != signal.SIG_IGN:       # started with nohup: keep running
+            signal.signal(sig, lambda n, f: quit_driver(signal.Signals(n).name))
 
 def handle_vox(samples8, ser, pastream=None):
     if (128 - min(samples8)) == 64 and (max(samples8) - 127) == 64: # if does contain very loud signal
@@ -795,6 +846,7 @@ def run():
             
         #ser.dtr = True
         #ser.rts = False
+        RADIO[0] = ser
         time.sleep(3) # wait for device to start after opening serial port
         ser.write(b";MD2;UA2;" if not config['unmute'] else b";MD2;UA1;") # enable audio streaming, mute trusdx
         #status[1] = True
@@ -816,15 +868,11 @@ def run():
     except KeyboardInterrupt:
         print("Stopping")
         status[2] = False
-    try:    # safety: never leave the trx keyed when the driver stops or restarts
-        if status[0]:
-            status[0] = False
-            time.sleep(0.2)
-            ser.write(b";RX;")
-            ser.flush()
-            print("Driver stopping while transmitting: sent RX; to un-key the (tr)uSDX")
-    except Exception:
-        pass
+    try:    # never leave the trx keyed, or muted and streaming, when the driver stops or restarts
+        if RADIO[0]: release_radio(RADIO[0])
+    except Exception as e:
+        log(e)       # e.g. the radio was unplugged
+    RADIO[0] = None
 
     try:
         # clean-up
@@ -859,6 +907,7 @@ def _force_reconnect(signum, frame):
 def main():
     if hasattr(__import__('signal'), 'SIGUSR1'):
         import signal; signal.signal(signal.SIGUSR1, _force_reconnect)
+    install_quit_handlers()
     #print("(tr)uSDX audio driver")
     while 1:
         run();

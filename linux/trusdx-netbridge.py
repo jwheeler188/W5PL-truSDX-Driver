@@ -29,7 +29,8 @@ a = p.parse_args()
 def log(msg): print(f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M:%S} {msg}", flush=True)
 
 lock = threading.Lock()
-st = {"ser": None, "client": None, "tx": False, "last_in": 0.0, "mute": False, "tail": b"", "hold": b"", "gap_until": 0.0}
+st = {"ser": None, "client": None, "tx": False, "last_in": 0.0, "mute": False, "tail": b"", "hold": b"", "gap_until": 0.0,
+      "off_at": 0.0}   # off_at: when to switch the radio's audio streaming off (laptop gone), 0 = not planned
 
 def find_device():
     if a.device: return a.device
@@ -99,7 +100,7 @@ def serial_loop():
         except Exception as e:
             log(f"radio port lost ({e})")
         with lock:
-            st["ser"] = None; st["tx"] = False
+            st["ser"] = None; st["tx"] = False; st["off_at"] = 0.0
         try: ser.close()
         except Exception: pass
         drop_client("radio port lost")   # the driver reconnects and re-initialises the radio
@@ -110,6 +111,8 @@ def drop_client(why):
         c = st["client"]; st["client"] = None
         if c is None: return
         if st["tx"]: unkey(f"laptop disconnected while transmitting: {why}")
+        # UA0 a second later (watchdog): otherwise the radio keeps streaming with its speaker muted
+        if st["ser"] is not None: st["off_at"] = time.time() + 1.0
     try: c.close()
     except OSError: pass
     log(f"laptop disconnected ({why})")
@@ -197,10 +200,26 @@ def watchdog():
                     st["retry_gap"] = min(st["retry_gap"] * 2, 8.0); st["retry_at"] = time.time() + st["retry_gap"]
                     if time.time() - st["unkey_ts"] > 120: st["retry_at"] = 0   # give up after 2 min
 
+            # laptop gone and no un-key still being repeated (that needs the stream as proof that it worked)
+            if st["off_at"] and time.time() >= st["off_at"] and not st.get("retry_at") and st["client"] is None:
+                st["off_at"] = 0.0
+                stream_off("no laptop connected")
+
+def stream_off(why):
+    """Audio streaming off, speaker back on. The driver sends UA2; again when it connects. Caller holds lock."""
+    if st["ser"] is None: return
+    try:
+        st["ser"].write(b";UA0;"); st["ser"].flush()
+        if a.verbose: log(f"radio audio streaming off ({why})")
+    except Exception as e: log(f"streaming off failed ({e})")
+
 def on_stop(signum, frame):
     """Service stop/restart or Ctrl+C: never leave the radio keyed."""
-    with lock:
-        if st["tx"]: unkey("bridge stopping while transmitting")
+    # the lock may be held by the code this signal interrupted: don't wait for it forever
+    got = lock.acquire(timeout=1.0)
+    if st["tx"]: unkey("bridge stopping while transmitting"); time.sleep(0.1)
+    stream_off("bridge stopping")
+    if got: lock.release()
     log("bridge stopped"); sys.exit(0)
 import signal
 signal.signal(signal.SIGTERM, on_stop); signal.signal(signal.SIGINT, on_stop)
@@ -218,6 +237,6 @@ while True:
     c.settimeout(20)  # a laptop that stops reading RX audio for 20 s is gone (Wi-Fi stalls of seconds happen)
     if st["client"] is not None: drop_client(f"new connection from {addr[0]}")
     with lock:
-        st["client"] = c; st["last_in"] = time.time(); st["mute"] = False; st["tail"] = b""; st["hold"] = b""
+        st["client"] = c; st["off_at"] = 0.0; st["last_in"] = time.time(); st["mute"] = False; st["tail"] = b""; st["hold"] = b""
     log(f"laptop connected from {addr[0]}")
     threading.Thread(target=client_loop, args=(c, addr), daemon=True).start()

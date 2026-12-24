@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+| # | Change |
+|---|---|
+| 51 | **Streaming switched off on exit.** `UA2;` keeps the radio streaming with its speaker muted until `UA0;` (DL2MAN's CAT docs), which the driver never sent when it ended. It now sends `;RX;` `;UA0;` when it stops: window closed, `kill` (SIGTERM/SIGHUP), Ctrl+C, and on Windows console close, log-off and shutdown. Until now a closed window or `kill` ended it with no clean-up at all, even while transmitting. The network bridge does the same 1 s after the laptop disconnects and when it is stopped. 8 new tests, on the simulated radio and the real bridge program. Not tested on Windows. |
+
 ## beta 2026-11-10 (network radio, streaming reset, TX gain)
 
 | # | Change |

@@ -11,7 +11,7 @@ FakeRadio behaves like firmware 2.00x on the CAT link as measured with the real 
   - fault mode needs_ua0: after a TX it ignores UA1/UA2 until UA0; has been sent (the failure the streaming reset
     is for; reported once on 2.00x as "RX audio broken after one TX until the radio is rebooted")
 """
-import importlib.util, os, re, sys, threading, time, types, unittest
+import importlib.util, os, re, signal, socket, subprocess, sys, threading, time, types, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRIVER = os.path.join(HERE, "..", "trusdx-txrx.py")
@@ -141,7 +141,7 @@ class Station:
         m.RUN_GEN[0] += 1
         gen = m.RUN_GEN[0]
         threading.Thread(target=m.receive_serial_audio, args=(radio, self.cat, None, gen), daemon=True).start()
-        threading.Thread(target=m.transmit_audio_via_serial, args=(FakeAudioIn(), radio, self.cat, gen), daemon=True).start()
+        threading.Thread(target=m.transmit_audio_via_serial, args=(FakeAudioIn(), radio, self.cat, gen), daemon=True, name=f"tx-{gen}").start()
     def wait(self, cond, timeout):
         t0 = time.time()
         while time.time() - t0 < timeout:
@@ -298,6 +298,114 @@ class CatDuringTx(unittest.TestCase):
             self.assertEqual(st.radio.written().count(b"IF;"), before)          # not sent to the radio
             st.cat.send(b"RX;")
         finally: st.stop()
+
+
+class CleanExit(unittest.TestCase):
+    """The driver must leave the radio in RX with streaming off (UA0): UA2 mutes the speaker until then."""
+    def test_release_in_rx(self):
+        m = load_driver(); st = Station(m, FakeRadio(streaming=True))
+        try:
+            self.assertTrue(st.wait(lambda: m.rx_seen_ts[0] > 0, 2))
+            m.release_radio(st.radio)
+            time.sleep(0.3)
+            self.assertFalse(st.radio.streaming)
+            self.assertTrue(st.radio.written().endswith(b";RX;;UA0;"))
+        finally: st.stop()
+
+    def test_release_while_transmitting(self):
+        m = load_driver(); st = Station(m, FakeRadio(streaming=True))
+        try:
+            self.assertTrue(st.wait(lambda: m.rx_seen_ts[0] > 0, 2))
+            st.cat.send(b"TX0;")
+            self.assertTrue(st.wait(lambda: st.radio.tx, 3))
+            time.sleep(0.2); m.release_radio(st.radio)
+            self.assertFalse(st.radio.tx)
+            self.assertTrue(st.radio.written().endswith(b";RX;;UA0;"))
+        finally: st.stop()
+
+    def test_release_waits_for_an_unkey_in_progress(self):
+        """Closed right after RX;: the un-key's own ;UA2; must not follow the UA0."""
+        m = load_driver(); st = Station(m, FakeRadio(streaming=True))
+        try:
+            self.assertTrue(st.wait(lambda: m.rx_seen_ts[0] > 0, 2))
+            st.cat.send(b"TX0;")
+            self.assertTrue(st.wait(lambda: m.status[0], 3))
+            st.cat.send(b"RX;")
+            self.assertTrue(st.wait(lambda: not m.status[0], 2))     # un-key started, ;RX; not sent yet
+            m.release_radio(st.radio); time.sleep(0.5)
+            self.assertFalse(st.radio.tx)
+            self.assertTrue(st.radio.written().endswith(b";RX;;UA0;"), st.radio.written()[-40:])
+        finally: st.stop()
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX signals")
+    def test_kill_and_closed_window(self):
+        code = ("import sys, time; sys.path.insert(0, %r); import test_driver as t\n"
+                "m = t.load_driver(); m.install_quit_handlers()\n"
+                "class P:\n"
+                "    def write(s, d): sys.stderr.write(d.decode()); sys.stderr.flush()\n"
+                "    def flush(s): pass\n"
+                "m.RADIO[0] = P(); print('ready', flush=True)\n"
+                "time.sleep(20)\n") % HERE
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(p.stdout.readline().strip(), b"ready")
+            t0 = time.time(); p.send_signal(sig); _, err = p.communicate(timeout=5)
+            self.assertTrue(err.endswith(b";RX;;UA0;"), err)
+            self.assertLess(time.time() - t0, 1.5)      # trusdx.sh starts the next copy 2 s after its kill
+
+
+@unittest.skipIf(sys.platform == "win32", "the bridge runs on Linux/macOS")
+class Bridge(unittest.TestCase):
+    """The real bridge program, with a pseudo-terminal as the radio."""
+    def setUp(self):
+        import pty, tty
+        self.master, slave = pty.openpty(); tty.setraw(slave)
+        self.got = bytearray(); self.alive = True
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]; s.close()
+        self.p = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "linux", "trusdx-netbridge.py"), "--bind", "127.0.0.1",
+                                   "--port", str(self.port), "--device", os.ttyname(slave), "-v"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.slave = slave
+        threading.Thread(target=self._read, daemon=True).start()
+        out = b""
+        while b"radio port" not in out or b"listening" not in out:
+            line = self.p.stdout.readline(); out += line
+            if not line: self.fail(out.decode())
+        threading.Thread(target=self.p.stdout.read, daemon=True).start()
+    def _read(self):
+        while self.alive:
+            try: self.got += os.read(self.master, 4096)
+            except OSError: return
+    def tearDown(self):
+        self.alive = False; self.p.kill(); self.p.wait(); os.close(self.slave)
+    def connect(self): return socket.create_connection(("127.0.0.1", self.port), 3)
+    def wait(self, needle, timeout):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if needle in self.got: return True
+            time.sleep(0.02)
+        return False
+
+    def test_streaming_off_when_the_laptop_is_gone(self):
+        c = self.connect(); c.sendall(b";MD2;UA2;")
+        self.assertTrue(self.wait(b"UA2;", 2))
+        c.close()
+        self.assertTrue(self.wait(b";UA0;", 3))
+
+    def test_quick_reconnect_keeps_streaming(self):
+        c = self.connect(); c.sendall(b";MD2;UA2;"); self.assertTrue(self.wait(b"UA2;", 2)); c.close()
+        time.sleep(0.3); c2 = self.connect(); time.sleep(1.5)
+        self.assertNotIn(b"UA0;", self.got); c2.close()
+
+    def test_laptop_lost_while_transmitting(self):
+        c = self.connect(); c.sendall(b"TX0;"); time.sleep(0.1); c.sendall(b"US" + b"\x80" * 200)
+        self.assertTrue(self.wait(b"US", 2)); c.close()
+        self.assertTrue(self.wait(b";UA0;", 4))
+        self.assertTrue(self.got.endswith(b";RX;;UA2;;UA0;"), bytes(self.got[-40:]))
+
+    def test_bridge_stopped(self):
+        c = self.connect(); c.sendall(b"TX0;"); time.sleep(0.1); c.sendall(b"US" + b"\x80" * 200)
+        self.assertTrue(self.wait(b"US", 2)); self.p.terminate()
+        self.assertTrue(self.wait(b";UA0;", 3)); self.assertIn(b";RX;", self.got); c.close()
 
 
 class RxParsing(unittest.TestCase):

@@ -345,8 +345,9 @@ quiet time to boot, then restarts streaming and shows `(tr)uSDX responding again
 minute (typically because it was left in CW), the driver pauses all traffic to it for 60 s and says so: switch the
 radio back to USB (power-cycle it if it's frozen) and it carries on.
 
-When the driver stops or restarts while transmitting (Ctrl+C, a radio reconnect), it un-keys the radio first. Closing
-the window may end it too abruptly for that, so stop transmitting in WSJT-X before closing the driver.
+When the driver stops or restarts (window closed, `kill`, Ctrl+C), it un-keys the radio, switches audio streaming off
+and turns the radio's speaker back on (`UA0;`). A forced kill or a power cut gives it no chance to, so stop transmitting
+in WSJT-X before closing the driver. If the radio is ever left silent, switch it off and on.
 
 ---
 
@@ -472,6 +473,9 @@ a Wi-Fi drop or a radio reboot.
 - the bridge itself is stopped or restarted.
 
 It then ignores the rest of that transmission until the laptop un-keys too.
+
+About a second after the laptop disconnects, or when the bridge stops, the bridge also switches the radio's audio
+streaming off, which turns its speaker back on. The driver switches it on again when it reconnects.
 
 **Bridge options** (add them to `install-netbridge.sh`, which passes them on): `--port N`, `--stop-bits 1|2`,
 `--rts-low`, `--stall SECONDS`, `--device /dev/ttyUSB0`. Remove the service with `install-netbridge.sh --remove`.
