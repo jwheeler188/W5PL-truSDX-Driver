@@ -1,6 +1,6 @@
 # W5PL Driver for DL2MAN (tr)uSDX — User Manual
 
-**Version:** beta 2026-11-08 · **Platforms:** macOS, Windows (Intel/AMD and ARM64), Linux (untested)
+**Version:** beta 2026-12-24 · **Platforms:** macOS, Windows (Intel/AMD and ARM64), Linux (untested)
 **Based on:** [trusdx-audio](https://github.com/threeme3/trusdx-audio) by SQ3SWF and PE1NNZ
 
 ---
