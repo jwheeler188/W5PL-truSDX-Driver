@@ -1,37 +1,34 @@
-# W5PL Driver for DL2MAN (tr)uSDX — beta 2026-12-24
+# W5PL Driver for DL2MAN (tr)uSDX — beta 2026-12-30
 
 Audio and CAT over the (tr)uSDX's single USB cable for WSJT-X and other digital-mode programs. Based on trusdx-audio
 by SQ3SWF and PE1NNZ.
 
-> **Safety fix: closing the driver now un-keys the radio.** Until now, closing the driver's window (or `kill`) while
-> transmitting ended it without telling the radio to stop. It also left the radio's speaker muted. Everything from
-> beta 2026-11-10 is included (network radio, streaming reset, `--tx-gain`). Updating is recommended.
+> **Windows: CAT now works when the COM8/COM9 pair is missing.** On some PCs the virtual COM ports never appear and the
+> driver couldn't find COM9. It now switches CAT to the network by itself and shows the WSJT-X settings to use.
+> Everything from beta 2026-12-24 is included (the radio is un-keyed when the driver closes).
 
 ## New
-- **Clean exit:** when the driver stops (window closed, `kill`, Ctrl+C, and on Windows also log-off and shutdown), it
-  sends `;RX;` to un-key the radio, then `;UA0;` to switch audio streaming off, so the radio's speaker comes back.
-- **Network radio bridge:** does the same one second after the laptop disconnects, and when the bridge stops.
-  Update the copy on your Pi: replace the folder, then run `linux/install-netbridge.sh` again and restart the service
-  (`sudo systemctl restart trusdx-netbridge`).
-- **Manual:** WSJT-X's Pwr slider is uneven with this radio; set the power with TX Drive on the radio instead.
-
-A crash, a forced end (Task Manager, `kill -9`) or a pulled cable still gives the driver no chance to un-key a radio on
-USB. Keep an eye on the radio while transmitting.
+- **Windows, automatic CAT over TCP:** if COM9 doesn't exist when the driver starts, CAT moves to `127.0.0.1:4542`.
+  In WSJT-X set **Serial Port** to `127.0.0.1:4542` and **PTT Method** to **CAT**. Audio settings are unchanged.
+  PCs where COM8 works keep using it.
+- The likely cause is the bundled virtual COM port program, whose vendor requires a paid licence on 64-bit Windows.
+  This isn't confirmed on an affected PC.
 
 ## Tested
-- 24 automatic tests against a simulated radio, on Linux, macOS and Windows.
-- The compiled Windows driver (Windows 11 ARM64 VM, simulated radio): closing the window while receiving and while
-  transmitting un-keyed and switched streaming off, within 0.6 s. Beta 2026-11-10 sent nothing in either case.
+- 31 automatic tests against a simulated radio.
+- The compiled Windows driver (Windows 11 ARM64 VM without COM9, simulated radio): it switched to TCP, answered CAT, keyed and un-keyed, and
+  kept working after a reconnect.
 
-**Not tested yet:** the clean exit with a real radio, and this version's setup programs. Reports welcome.
+**Not tested yet:** the automatic switch on an Intel/AMD PC, with WSJT-X or with a real radio, and this version's setup
+programs. Reports welcome.
 
 ## Downloads
 
 | File | For |
 |---|---|
-| `Setup_W5PL_truSDX_Driver_beta_x64.exe` | Windows 10/11 on Intel/AMD. CAT on **COM8**. |
+| `Setup_W5PL_truSDX_Driver_beta_x64.exe` | Windows 10/11 on Intel/AMD. CAT on **COM8**, or **127.0.0.1:4542** if COM8 is missing. |
 | `Setup_W5PL_truSDX_Driver_beta_arm64.exe` | Windows 10/11 on ARM (Snapdragon / Copilot+). CAT on **127.0.0.1:4542**. |
-| `W5PL-truSDX-Driver-beta-2026-12-24-macos-linux.zip` | macOS (`macOS/install.sh`), Linux (`linux/install.sh`) and the network bridge for a Pi. |
+| `W5PL-truSDX-Driver-beta-2026-12-30-macos-linux.zip` | macOS (`macOS/install.sh`), Linux (`linux/install.sh`) and the network bridge for a Pi. |
 | `SHA256SUMS.txt` | Checksums of the files above. |
 
 **Updating:** Windows: run the new setup over the old one. macOS/Linux: replace the folder and run `install.sh` again.

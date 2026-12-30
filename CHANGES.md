@@ -1,5 +1,11 @@
 # Changes
 
+## beta 2026-12-30 (Windows CAT over TCP when COM9 is missing)
+
+| # | Change |
+|---|---|
+| 52 | **Windows: CAT switches to TCP by itself when the COM8/COM9 pair is missing.** A user's laptop reported COM9 not found with the x64 installer. Likely cause (not confirmed on that PC): the pair comes from the bundled VSPE, which needs a paid licence on 64-bit Windows; without one, its vendor says saved port setups aren't loaded, which is how setup creates the pair. If COM9 still doesn't exist after 5 s, or the radio itself is COM9, the driver now serves CAT on `127.0.0.1:4542` and prints the WSJT-X setting. Before, it only printed an error and kept restarting. If COM9 exists but another program has it, the driver says so and keeps trying, without switching; the same if COM9 worked earlier in the run and disappears. 7 new tests. |
+
 ## beta 2026-12-24 (un-key and streaming off on exit)
 
 | # | Change |

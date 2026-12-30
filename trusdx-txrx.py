@@ -54,7 +54,7 @@ import sys
 from sys import platform
 
 DRIVER_NAME = "W5PL Driver for DL2MAN (tr)uSDX"   # based on trusdx-audio by SQ3SWF / PE1NNZ
-DRIVER_VERSION = "beta-2026-12-24 (un-key and streaming off when the driver closes)"
+DRIVER_VERSION = "beta-2026-12-30 (Windows CAT over TCP when COM9 is missing)"
 audio_tx_rate_trusdx = 4800
 audio_tx_rate = 10473  # fix: was 11520 (100% of the 115200 baud link: trx misses bytes -> rough audio, stuck/crashed TX).
 # The trx plays each TX byte the moment it arrives (DL2MAN: "11520 Hz, or lower if samples are sent continuously at
@@ -696,6 +696,45 @@ class TcpCat:
     def close(self): pass                 # the listening socket lives for the whole driver run
 
 TCP_CAT = [None]
+COM_PAIR_OK = [False]      # the virtual COM port has been opened in this driver run
+FALLBACK_TCP_PORT = 4542   # same port as the Windows ARM64 shortcut
+
+def open_windows_cat(name, wait=5):
+    """Windows: open the driver's end of the virtual COM port pair (COM9). Returns None when that port doesn't exist,
+    so the caller can use CAT over TCP instead: the bundled VSPE needs a licence on 64-bit Windows, and without one the
+    COM8/COM9 pair may never appear (reported 2026-12). Raises if the port exists but another program has it, or if
+    it worked earlier in this run: WSJT-X is on COM8 then, so keep trying instead of moving CAT somewhere else."""
+    if not COM_PAIR_OK[0] and not config['serial_url'] and find_serial_device("CH340") == name:
+        print(f"The (tr)uSDX itself is {name}, so the virtual COM port pair can't use that number.")
+        return None
+    deadline = time.time() + wait            # just after Windows starts, the VSPE service may still be loading
+    while True:
+        try:
+            port = serial.Serial(name, 115200, write_timeout = 2)
+            COM_PAIR_OK[0] = True
+            return port
+        except Exception as e:
+            if "PermissionError" in str(e):  # pyserial puts the Windows error in the text only
+                print(f"{name} is in use by another program ({e}). Is a second copy of the driver running? "
+                      "Programs must use COM8, not COM9.")
+                time.sleep(2)
+                raise
+            log(e)
+            if time.time() >= deadline:
+                if not COM_PAIR_OK[0]: return None
+                print(f"The virtual COM port {name} is gone ({e}). Trying again...")
+                raise
+            time.sleep(1)
+
+def use_tcp_fallback(name):
+    """No virtual COM port: serve CAT over TCP for the rest of this driver run (also after a reconnect)."""
+    config['cat_tcp'] = FALLBACK_TCP_PORT
+    print(f"""
+*** The virtual COM port {name} was not found, so CAT now runs over the network port instead. ***
+    In WSJT-X (Settings > Radio) set Serial Port to:  127.0.0.1:{FALLBACK_TCP_PORT}   and PTT Method to: CAT
+    Audio settings stay the same. Programs that only accept a COM port can't be used this way.
+""")
+
 PTY = [None]       # (cat dev, loopback dev, fds): the CAT port pair, created once per driver start
 
 def pty_echo(fd1, fd2):
@@ -771,6 +810,11 @@ def run():
                 print(f"Conflict on COM port {cat_serial_dev}: Go to Device Manager, select CH340 device and change in advanced settings COM port other than 8 or 9.")
                 time.sleep(1)
 
+        if platform == "win32" and not tcp:
+           ser2 = open_windows_cat(loopback_serial_dev)
+           if ser2 is None:
+              use_tcp_fallback(loopback_serial_dev)
+              tcp = True
         if tcp:
            if TCP_CAT[0] is None: TCP_CAT[0] = TcpCat(config['cat_tcp'])
            cat_serial_dev = f"127.0.0.1:{config['cat_tcp']}"
@@ -794,12 +838,10 @@ def run():
            cat_serial_dev, loopback_serial_dev = PTY[0][0], PTY[0][1]
         try:
             # fix: write_timeout=0 means non-blocking writes that silently DROP bytes when the buffer is full
-            ser2 = TCP_CAT[0] if tcp else serial.Serial(loopback_serial_dev, 115200, write_timeout = 2)
+            if tcp: ser2 = TCP_CAT[0]
+            elif platform != "win32": ser2 = serial.Serial(loopback_serial_dev, 115200, write_timeout = 2)   # Windows: opened above
         except Exception as e:
-            if platform == "win32":
-                print(f"VSPE virtual com port {loopback_serial_dev} not available ({e}): reinstall or enable VSPE (COM8/COM9 pair)")
-            else:
-                print(f"virtual CAT port {loopback_serial_dev} could not be opened ({e})")
+            print(f"virtual CAT port {loopback_serial_dev} could not be opened ({e})")
         
         try:
            #in_stream = pyaudio.PyAudio().open(frames_per_buffer=0, format = pyaudio.paInt16, channels = 1, rate = audio_tx_rate, input = True, input_device_index = find_audio_device(virtual_audio_dev_out) if virtual_audio_dev_out else -1)

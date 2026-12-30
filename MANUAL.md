@@ -1,6 +1,6 @@
 # W5PL Driver for DL2MAN (tr)uSDX — User Manual
 
-**Version:** beta 2026-12-24 · **Platforms:** macOS, Windows (Intel/AMD and ARM64), Linux (untested)
+**Version:** beta 2026-12-30 · **Platforms:** macOS, Windows (Intel/AMD and ARM64), Linux (untested)
 **Based on:** [trusdx-audio](https://github.com/threeme3/trusdx-audio) by SQ3SWF and PE1NNZ
 
 ---
@@ -125,6 +125,10 @@ The driver turns the radio's speaker off while it runs (use `--unmute` to keep i
 
 If **COM8 or COM9 already exists** (for example, Windows gave the radio's USB port COM8), the driver warns about a
 conflict: in Device Manager → Ports → USB-SERIAL CH340 → Port Settings → Advanced, give the radio another COM number.
+
+**No COM8/COM9 pair?** The bundled VSPE needs a paid licence on 64-bit Windows, and without one the pair may not appear.
+If COM9 isn't there, the driver switches to **network CAT** by itself and says so: in WSJT-X set Serial Port to
+**`127.0.0.1:4542`** and PTT Method to **CAT** (section 11). Programs that only accept a COM port need a working pair.
 
 ### 4.2 Windows on ARM
 
@@ -416,7 +420,8 @@ Instead of a virtual serial port, the driver can accept CAT on a local network p
 
 - **Start the driver with** `--cat-tcp 4542` (the Windows ARM64 shortcut already does).
 - **In WSJT-X set** Serial Port **`127.0.0.1:4542`** and PTT Method **CAT**.
-- Works on all platforms, so it's also an alternative to VSPE on Windows x64.
+- Works on all platforms, so it's also an alternative to VSPE on Windows x64. There the driver switches to it by itself
+  (port 4542) when the virtual port COM9 doesn't exist.
 - The port only listens on `127.0.0.1` (this computer), so other computers can't connect to it.
 - One program at a time. A reconnect (for example, clicking Test CAT again) is handled.
 - RTS/DTR PTT isn't available in this mode.
@@ -499,6 +504,8 @@ not tested yet.
 | **Linux:** `Permission denied` on `/dev/ttyUSB0` | You aren't in the `dialout` (Arch: `uucp`) group yet. Run `install.sh`, then log out and back in. |
 | WSJT-X **Test CAT** red, "Communication timed out" | Wrong serial port, or WSJT-X was started before the driver. Check the port (Windows `COM8` / ARM `127.0.0.1:4542` / Mac and Linux `/tmp/trusdx`), wait for `driver OK!`, then Test CAT again. |
 | WSJT-X **"Hamlib error: Protocol error"** | An older driver or two copies are running. Close all copies and start this one again. |
+| **"The virtual COM port COM9 was not found"** (Windows) | The COM8/COM9 pair isn't there, often because VSPE has no licence. The driver already switched to network CAT: in WSJT-X set Serial Port **`127.0.0.1:4542`**, PTT Method **CAT**. |
+| **"COM9 is in use by another program"** (Windows) | A second copy of the driver is running, or a program was set to COM9. Close it; programs use COM8. |
 | **Conflict on COM port COM8/COM9** (Windows) | The radio's USB port got COM8 or COM9. Change it in Device Manager → CH340 → Port Settings → Advanced. |
 | Radio **transmits by itself** when WSJT-X or VARA opens COM8, or band changes "lock" (Windows) | The program raised DTR/RTS on COM8, which the driver takes as PTT (the window shows "KEYED by RTS/DTR"). Start the driver with `--no-rtsdtr`, or set Force Control Lines DTR/RTS to Low (section 5). |
 | `Audio device could not be opened` | **Windows:** reinstall VB-CABLE (run the installer again). **macOS:** install BlackHole 2ch and restart. **Linux:** run `./trusdx.sh` (it creates TRUSDX), or check `pactl info` works. |

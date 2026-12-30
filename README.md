@@ -37,6 +37,8 @@ Download from the [Releases](../../releases) page.
    | Audio Input | CABLE Output | CABLE Output | BlackHole 2ch | Monitor of TRUSDX |
    | Audio Output | CABLE Input | CABLE Input | BlackHole 2ch | TRUSDX |
 
+   Windows x64: if the driver window says the virtual COM port wasn't found, use `127.0.0.1:4542` instead of `COM8`.
+
 5. Click **Test CAT** (green), then do the [0 W test](MANUAL.md#6-first-test-0-w).
 
 > **Firmware 2.00x:** set filter, volume and TX Drive on the radio *before* starting WSJT-X, and don't use the

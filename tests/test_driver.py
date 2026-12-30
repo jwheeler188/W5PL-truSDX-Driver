@@ -354,6 +354,62 @@ class CleanExit(unittest.TestCase):
             self.assertLess(time.time() - t0, 1.5)      # trusdx.sh starts the next copy 2 s after its kill
 
 
+class WindowsCatPort(unittest.TestCase):
+    """The virtual COM port pair on Windows, and CAT over TCP when it is missing (runs on every system)."""
+    def setup_driver(self, error=None, radio_port="COM3", **options):
+        d = load_driver(**options)
+        self.opened = []
+        def fake_serial(name, *a, **k):
+            self.opened.append(name)
+            if error: raise d.serial.SerialException(f"could not open port '{name}': {error!r}")
+            return "the port"
+        d.serial = types.SimpleNamespace(Serial=fake_serial)
+        d.serial.SerialException = Exception
+        d.find_serial_device = lambda name, occurance=0: radio_port if name == "CH340" else ""
+        return d
+
+    def test_existing_port_is_used(self):
+        d = self.setup_driver()
+        self.assertEqual(d.open_windows_cat("COM9", wait=0), "the port")
+        self.assertEqual(d.config["cat_tcp"], 0)
+
+    def test_missing_port(self):
+        d = self.setup_driver(FileNotFoundError(2, "The system cannot find the file specified."))
+        self.assertIsNone(d.open_windows_cat("COM9", wait=0))
+
+    def test_waits_for_a_port_that_appears_late(self):
+        d = self.setup_driver(); real = d.serial.Serial; tries = []
+        def late(name, *a, **k):
+            tries.append(name)
+            if len(tries) < 3: raise Exception("FileNotFoundError(2)")
+            return real(name)
+        d.serial.Serial = late
+        self.assertEqual(d.open_windows_cat("COM9", wait=5), "the port")
+
+    def test_port_in_use_does_not_fall_back(self):
+        d = self.setup_driver(PermissionError(13, "Access is denied."))
+        d.time = types.SimpleNamespace(time=time.time, sleep=lambda s: None)
+        with self.assertRaises(Exception): d.open_windows_cat("COM9", wait=0)
+        self.assertEqual(d.config["cat_tcp"], 0)
+
+    def test_radio_on_com9_is_not_opened_as_cat_port(self):
+        d = self.setup_driver(radio_port="COM9")
+        self.assertIsNone(d.open_windows_cat("COM9", wait=0))
+        self.assertEqual(self.opened, [])
+
+    def test_port_that_worked_before_does_not_fall_back(self):
+        d = self.setup_driver()
+        d.open_windows_cat("COM9", wait=0)
+        def gone(name, *a, **k): raise Exception("FileNotFoundError(2)")
+        d.serial.Serial = gone
+        with self.assertRaises(Exception): d.open_windows_cat("COM9", wait=0)
+
+    def test_fallback_is_kept_for_reconnects(self):
+        d = self.setup_driver()
+        d.use_tcp_fallback("COM9")
+        self.assertEqual(d.config["cat_tcp"], 4542)
+
+
 @unittest.skipIf(sys.platform == "win32", "the bridge runs on Linux/macOS")
 class Bridge(unittest.TestCase):
     """The real bridge program, with a pseudo-terminal as the radio."""
